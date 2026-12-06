@@ -22,6 +22,7 @@
 // - Be approved by one of Perfetto UI owners.
 export const defaultPlugins = [
   'com.android.AndroidAnr',
+  'com.android.ComposeProfiler',
   'com.android.AndroidClientServer',
   'com.android.AndroidCujs',
   'com.android.AndroidDmabuf',
