@@ -27,6 +27,7 @@ import {TimeScale} from '../../base/time_scale';
 import {KeyMapping} from '../../base/wasd_key_mapping';
 import {Time} from '../../base/time';
 import {
+  type DragConfig,
   ZonedInteractionHandler,
   type Zone,
 } from '../../base/zoned_interaction_handler';
@@ -978,8 +979,9 @@ export class ComposeFlameChart implements m.ClassComponent<ComposeFlameChartAttr
 
     const dpr =
       (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1;
-    if (canvas.style) {
-      canvas.style.width = `${width}px`;
+    const style = canvas.style as CSSStyleDeclaration | undefined;
+    if (style !== undefined) {
+      style.width = `${width}px`;
     }
     const targetW = Math.max(1, Math.round(width * dpr));
     const targetH = Math.round(RULER_HEIGHT_PX * dpr);
@@ -1073,8 +1075,9 @@ export class ComposeFlameChart implements m.ClassComponent<ComposeFlameChartAttr
 
     const dpr =
       (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1;
-    if (canvas.style) {
-      canvas.style.width = `${width}px`;
+    const style = canvas.style as CSSStyleDeclaration | undefined;
+    if (style !== undefined) {
+      style.width = `${width}px`;
     }
     const targetW = Math.max(1, Math.round(width * dpr));
     const targetH = Math.round(CLOCK_STRIP_HEIGHT_PX * dpr);
@@ -1146,9 +1149,9 @@ export class ComposeFlameChart implements m.ClassComponent<ComposeFlameChartAttr
         const frac = Math.min(cx1, col + 1) - Math.max(cx0, col);
         if (frac > 0) {
           if (state === 'Running') {
-            runningPx[col] += frac;
+            runningPx[col] = (runningPx[col] ?? 0) + frac;
           } else {
-            pausedPx[col] += frac;
+            pausedPx[col] = (pausedPx[col] ?? 0) + frac;
           }
         }
       }
@@ -1345,16 +1348,16 @@ export class ComposeFlameChart implements m.ClassComponent<ComposeFlameChartAttr
     const width = virtualCanvasSize.width;
     if (width <= 0) return;
 
-    if (!this.hatchSkipped) {
+    if (this.hatchSkipped === undefined) {
       this.hatchSkipped = createHatchPattern(ctx, '#cfcfcf', '#b4b4b4');
     }
-    if (!this.hatchSkippedDim) {
+    if (this.hatchSkippedDim === undefined) {
       this.hatchSkippedDim = createHatchPattern(ctx, '#ededed', '#e3e3e3');
     }
-    if (!this.hatchBoundary) {
+    if (this.hatchBoundary === undefined) {
       this.hatchBoundary = createHatchPattern(ctx, '#ededed', '#e3e3e3');
     }
-    if (!this.hatchNestedRecompose) {
+    if (this.hatchNestedRecompose === undefined) {
       this.hatchNestedRecompose = createNestedHatchPattern(
         ctx,
         NESTED_RECOMPOSE_FILL,
@@ -1836,7 +1839,7 @@ export class ComposeFlameChart implements m.ClassComponent<ComposeFlameChartAttr
     const fullStart = this.fullStartTs;
     const fullEnd = this.fullEndTs;
 
-    const panDrag = {
+    const panDrag: DragConfig = {
       cursorWhileDragging: 'grabbing',
       minDistance: 4,
       onDrag: (e: {deltaSinceLastEvent: {x: number}}) => {
@@ -2681,8 +2684,9 @@ export class ComposeFlameChart implements m.ClassComponent<ComposeFlameChartAttr
       const npRawName = np.atraceName ?? np.name;
       const summaryParts: string[] = [];
       if (isRecomposePass(np.passKind)) {
-        if ((np.addedCount ?? 0) > 0)
+        if ((np.addedCount ?? 0) > 0) {
           summaryParts.push(`${np.addedCount} added`);
+        }
         if ((np.recomposedCount ?? 0) > 0) {
           summaryParts.push(`${np.recomposedCount} recomposed`);
         }

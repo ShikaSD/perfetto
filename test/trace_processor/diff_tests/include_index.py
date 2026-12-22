@@ -155,6 +155,7 @@ from diff_tests.stdlib.android.standby_bucket_tests import StandbyBucket
 from diff_tests.stdlib.android.freezer_tests import Freezer
 from diff_tests.stdlib.android.audio_tests import Audio
 from diff_tests.stdlib.android.codec_tests import Codec
+from diff_tests.stdlib.android.compose_tests import ComposeStdlib
 
 from diff_tests.stdlib.chrome.chrome_stdlib_testsuites import CHROME_STDLIB_TESTSUITES
 from diff_tests.stdlib.counters.tests import StdlibCounterIntervals
@@ -352,6 +353,7 @@ def fetch_all_diff_tests(
       Freezer,
       Audio,
       Codec,
+      ComposeStdlib,
       ArgsFunctions,
       CpuClusters,
       Battery,

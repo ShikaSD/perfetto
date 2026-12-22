@@ -20,7 +20,13 @@ import m from 'mithril';
 import type {Trace} from '../../public/trace';
 import type {Engine} from '../../trace_processor/engine';
 import type {VirtualOverlayCanvasDrawContext} from '../../widgets/virtual_overlay_canvas';
-import {loadTraceDoFrames} from './sql_loader';
+import {
+  detectComposeProfilerData,
+  loadAllComposePasses,
+  loadTraceDoFrames,
+  materializeComposeProfilerTables,
+  queryCallstackForSlice,
+} from './sql_loader';
 import {
   CLOCK_PAUSED_FILL,
   CLOCK_RUNNING_FILL,
@@ -212,8 +218,8 @@ describe('Mithril vnode normalization & key invariants', () => {
     const stateEvents: ComposeStateEventRow[] = [
       {
         sliceId: 501,
+        trackId: 1,
         ts: 800n,
-        dur: 0n,
         name: 'State write of MutableIntState(value=1)@111',
         kind: 'STATE_WRITE',
         stateId: 77,
@@ -222,12 +228,13 @@ describe('Mithril vnode normalization & key invariants', () => {
         compositeKeyHash: 20n,
         nodeId: 200,
         passId: 1n,
+        listenerOverheadNs: 0n,
         outgoingFlowSliceIds: [1001],
       },
       {
         sliceId: 502,
+        trackId: 1,
         ts: 850n,
-        dur: 0n,
         name: 'State write of MutableIntState(value=2)@222',
         kind: 'STATE_WRITE',
         stateId: 88,
@@ -236,6 +243,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         compositeKeyHash: 30n,
         nodeId: 300,
         passId: 1n,
+        listenerOverheadNs: 0n,
         outgoingFlowSliceIds: [1002],
       },
     ];
@@ -258,9 +266,11 @@ describe('Mithril vnode normalization & key invariants', () => {
         compositeKeyHash: 10n,
         parentCompositeKeyHash: 0n,
         groupKey: 9101,
-        scopeId: 1,
+        isGroupless: false,
         status: 'GROUP_STATUS_INVALIDATED',
         overheadNs: 50n,
+        dirty1: 0,
+        dirty2: 0,
         invalidatingStateIds: [77],
         incomingFlowSliceIds: [501],
       },
@@ -275,9 +285,11 @@ describe('Mithril vnode normalization & key invariants', () => {
         compositeKeyHash: 20n,
         parentCompositeKeyHash: 10n,
         groupKey: 9102,
-        scopeId: 2,
+        isGroupless: false,
         status: 'GROUP_STATUS_SKIPPED',
         overheadNs: 0n,
+        dirty1: 0,
+        dirty2: 0,
         invalidatingStateIds: [],
         incomingFlowSliceIds: [],
       },
@@ -379,7 +391,7 @@ describe('Mithril vnode normalization & key invariants', () => {
           onSelectNode: () => {},
           onSearchChange: () => {},
         },
-      } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+      } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
       assertValidMithrilTree(applyOut, `apply:${fillComposables}`);
     }
 
@@ -405,7 +417,7 @@ describe('Mithril vnode normalization & key invariants', () => {
           onSelectNode: () => {},
           onSearchChange: () => {},
         },
-      } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+      } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
       assertValidMithrilTree(out, `recompose:${subview}`);
     }
   });
@@ -445,8 +457,8 @@ describe('Mithril vnode normalization & key invariants', () => {
     const stateEvents: ComposeStateEventRow[] = [
       {
         sliceId: 501,
+        trackId: 1,
         ts: 800n,
-        dur: 0n,
         name: 'State write of MutableIntState(value=1)@111',
         kind: 'STATE_WRITE',
         stateId: 77,
@@ -455,6 +467,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         compositeKeyHash: 20n,
         nodeId: 200,
         passId: 1n,
+        listenerOverheadNs: 0n,
         outgoingFlowSliceIds: [1001],
       },
     ];
@@ -745,10 +758,12 @@ describe('Mithril vnode normalization & key invariants', () => {
     const vnode = ctrl.render();
     assertValidMithrilTree(vnode, 'ctrl:apply_effects');
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {
@@ -852,10 +867,12 @@ describe('Mithril vnode normalization & key invariants', () => {
     c.rebuildTree();
 
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {
@@ -955,7 +972,6 @@ describe('Mithril vnode normalization & key invariants', () => {
       compactRows: false,
       searchQuery: '',
       onSelectNode: () => {},
-      onSelectWrite: () => {},
       onSearchChange: () => {},
     };
     chart.view(m(ComposeFlameChart, attrs) as m.Vnode<ComposeFlameChartAttrs>);
@@ -1073,8 +1089,9 @@ describe('Mithril vnode normalization & key invariants', () => {
 
     const findTags = (node: unknown, tagPrefix: string): unknown[] => {
       const out: unknown[] = [];
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return out;
+      }
       if (Array.isArray(node)) {
         for (const item of node) out.push(...findTags(item, tagPrefix));
         return out;
@@ -1091,16 +1108,19 @@ describe('Mithril vnode normalization & key invariants', () => {
       ) {
         out.push(vn);
       }
-      if (vn.children !== undefined)
+      if (vn.children !== undefined) {
         out.push(...findTags(vn.children, tagPrefix));
+      }
       return out;
     };
 
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {text?: unknown; children?: unknown};
@@ -1146,7 +1166,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     assertValidMithrilTree(visibleOut, 'clock:visible');
     expect(findTags(visibleOut, 'cp-flame-clock')).toHaveLength(1);
     const visibleText = collectText(visibleOut);
@@ -1166,7 +1186,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     assertValidMithrilTree(filteredOut, 'clock:subtractOverhead');
     expect(findTags(filteredOut, 'cp-flame-clock')).toHaveLength(0);
     expect(collectText(filteredOut)).not.toContain('Clock: Running');
@@ -1184,7 +1204,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     assertValidMithrilTree(emptyOut, 'clock:empty');
     expect(findTags(emptyOut, 'cp-flame-clock')).toHaveLength(0);
     expect(collectText(emptyOut)).not.toContain('Clock: Paused');
@@ -1255,7 +1275,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
 
     const rects: Array<{
       x: number;
@@ -1493,7 +1513,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     const hiddenHeaderOffset = internal.headerOffsetPx();
     expect(hiddenHeaderOffset).toBe(20);
     // At viewport y = 30, bodyY = 10 -> hits depth 0 row (topPad=6, height=18)
@@ -1514,7 +1534,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     const visibleHeaderOffset = internal.headerOffsetPx();
     expect(visibleHeaderOffset).toBe(20 + CLOCK_STRIP_HEIGHT_PX);
     // At viewport y = 30 (inside clock strip), bodyY = -8 -> does NOT hit flame node
@@ -1617,8 +1637,9 @@ describe('Mithril vnode normalization & key invariants', () => {
     const extractFlameAttrs = (
       node: unknown,
     ): ComposeFlameChartAttrs | undefined => {
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return undefined;
+      }
       if (Array.isArray(node)) {
         for (const item of node) {
           const hit = extractFlameAttrs(item);
@@ -1637,7 +1658,7 @@ describe('Mithril vnode normalization & key invariants', () => {
       if (vn.tag === ComposeFlameChart) {
         return vn.attrs as ComposeFlameChartAttrs;
       }
-      if (vn.attrs?.firstPanel) {
+      if (vn.attrs?.firstPanel !== undefined) {
         const hit = extractFlameAttrs(vn.attrs.firstPanel);
         if (hit) return hit;
       }
@@ -1656,7 +1677,7 @@ describe('Mithril vnode normalization & key invariants', () => {
     const chart = new ComposeFlameChart();
     const activeChartVnode = chart.view({
       attrs: activeAttrs,
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     assertValidMithrilTree(activeChartVnode, 'ctrl:clock:chartActive');
     expect(JSON.stringify(activeChartVnode)).not.toContain('cp-flame-clock');
 
@@ -1675,7 +1696,7 @@ describe('Mithril vnode normalization & key invariants', () => {
     expect(realAttrs.subtractOverhead).toBe(false);
     const realChartVnode = chart.view({
       attrs: realAttrs,
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     assertValidMithrilTree(realChartVnode, 'ctrl:clock:chartReal');
     expect(JSON.stringify(realChartVnode)).toContain('cp-flame-clock');
   });
@@ -1744,7 +1765,7 @@ describe('Mithril vnode normalization & key invariants', () => {
         onSelectNode: () => {},
         onSearchChange: () => {},
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
 
     const rects: Array<{
       x: number;
@@ -1898,8 +1919,9 @@ describe('Mithril vnode normalization & key invariants', () => {
     const extractFlameAttrs = (
       node: unknown,
     ): ComposeFlameChartAttrs | undefined => {
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return undefined;
+      }
       if (Array.isArray(node)) {
         for (const item of node) {
           const hit = extractFlameAttrs(item);
@@ -1912,9 +1934,10 @@ describe('Mithril vnode normalization & key invariants', () => {
         attrs?: {firstPanel?: unknown} & Partial<ComposeFlameChartAttrs>;
         children?: unknown;
       };
-      if (vn.tag === ComposeFlameChart)
+      if (vn.tag === ComposeFlameChart) {
         return vn.attrs as ComposeFlameChartAttrs;
-      if (vn.attrs?.firstPanel) {
+      }
+      if (vn.attrs?.firstPanel !== undefined) {
         const hit = extractFlameAttrs(vn.attrs.firstPanel);
         if (hit) return hit;
       }
@@ -1923,10 +1946,12 @@ describe('Mithril vnode normalization & key invariants', () => {
     };
 
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {text?: unknown; children?: unknown};
@@ -1984,7 +2009,7 @@ describe('Mithril vnode normalization & key invariants', () => {
       expect(attrs2.clockSpans).toBe(attrs1.clockSpans);
       const hoveredVnode = chart.view({
         attrs: attrs2,
-      } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+      } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
       assertValidMithrilTree(hoveredVnode, 'ctrl:hover:clock');
       const hoveredText = collectText(hoveredVnode);
       expect(hoveredText).toContain('Compose:ProfilerClock · Paused');
@@ -2248,8 +2273,9 @@ describe('Mithril vnode normalization & key invariants', () => {
       attrs?: Record<string, unknown>;
       children?: unknown;
     }> => {
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return out;
+      }
       if (Array.isArray(node)) {
         for (const item of node) findVnodes(item, pred, out);
         return out;
@@ -2273,10 +2299,12 @@ describe('Mithril vnode normalization & key invariants', () => {
     };
 
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {text?: unknown; children?: unknown};
@@ -2613,7 +2641,7 @@ describe('Mithril vnode normalization & key invariants', () => {
     };
     const mockEngine = {
       query: async (sql: string) => {
-        if (sql.includes('FROM _compose_pass')) {
+        if (sql.includes('FROM android_compose_passes')) {
           passQueryCount++;
           await new Promise((r) => setTimeout(r, 5));
           return {
@@ -2706,8 +2734,9 @@ describe('Mithril vnode normalization & key invariants', () => {
       attrs?: Record<string, unknown>;
       children?: unknown;
     }> => {
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return out;
+      }
       if (Array.isArray(node)) {
         for (const item of node) findVnodes(item, pred, out);
         return out;
@@ -2729,10 +2758,12 @@ describe('Mithril vnode normalization & key invariants', () => {
       return cName.split(/\s+/).includes(cls);
     };
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {text?: unknown; children?: unknown};
@@ -3124,8 +3155,9 @@ describe('Mithril vnode normalization & key invariants', () => {
       attrs?: Record<string, unknown>;
       children?: unknown;
     }> => {
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return out;
+      }
       if (Array.isArray(node)) {
         for (const item of node) findVnodes(item, pred, out);
         return out;
@@ -3137,10 +3169,12 @@ describe('Mithril vnode normalization & key invariants', () => {
       };
       if (pred(vn)) out.push(vn);
       if (vn.children !== undefined) findVnodes(vn.children, pred, out);
-      if (vn.attrs?.firstPanel !== undefined)
+      if (vn.attrs?.firstPanel !== undefined) {
         findVnodes(vn.attrs.firstPanel, pred, out);
-      if (vn.attrs?.secondPanel !== undefined)
+      }
+      if (vn.attrs?.secondPanel !== undefined) {
         findVnodes(vn.attrs.secondPanel, pred, out);
+      }
       return out;
     };
     const hasClass = (
@@ -3151,10 +3185,12 @@ describe('Mithril vnode normalization & key invariants', () => {
       return cName.split(/\s+/).includes(cls);
     };
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {
@@ -3205,11 +3241,11 @@ describe('Mithril vnode normalization & key invariants', () => {
     const chartVnode = chart.view({
       attrs: {
         ...chartAttrs,
-        onOpenNestedPass: (np) => {
+        onOpenNestedPass: (np: ComposePassRow) => {
           openedNestedPass = np;
         },
       },
-    } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+    } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
     assertValidMithrilTree(chartVnode, 'chart:nested-pass');
     const legendText = collectText(
       findVnodes(chartVnode, (vn) => hasClass(vn, 'cp-legend'))[0],
@@ -3323,11 +3359,11 @@ describe('Mithril vnode normalization & key invariants', () => {
       const hoveredView = chart.view({
         attrs: {
           ...chartAttrs,
-          onOpenNestedPass: (np) => {
+          onOpenNestedPass: (np: ComposePassRow) => {
             openedNestedPass = np;
           },
         },
-      } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+      } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
       const tooltipText = collectText(
         findVnodes(hoveredView, (vn) => hasClass(vn, 'cp-tooltip'))[0],
       );
@@ -3536,8 +3572,9 @@ describe('Mithril vnode normalization & key invariants', () => {
       attrs?: Record<string, unknown>;
       children?: unknown;
     }> => {
-      if (node === null || node === undefined || typeof node !== 'object')
+      if (node === null || node === undefined || typeof node !== 'object') {
         return out;
+      }
       if (Array.isArray(node)) {
         for (const item of node) findVnodes(item, pred, out);
         return out;
@@ -3549,10 +3586,12 @@ describe('Mithril vnode normalization & key invariants', () => {
       };
       if (pred(vn)) out.push(vn);
       if (vn.children !== undefined) findVnodes(vn.children, pred, out);
-      if (vn.attrs?.firstPanel !== undefined)
+      if (vn.attrs?.firstPanel !== undefined) {
         findVnodes(vn.attrs.firstPanel, pred, out);
-      if (vn.attrs?.secondPanel !== undefined)
+      }
+      if (vn.attrs?.secondPanel !== undefined) {
         findVnodes(vn.attrs.secondPanel, pred, out);
+      }
       return out;
     };
     const hasClass = (
@@ -3563,10 +3602,12 @@ describe('Mithril vnode normalization & key invariants', () => {
       return cName.split(/\s+/).includes(cls);
     };
     const collectText = (node: unknown): string => {
-      if (node === null || node === undefined || typeof node === 'boolean')
+      if (node === null || node === undefined || typeof node === 'boolean') {
         return '';
-      if (typeof node === 'string' || typeof node === 'number')
+      }
+      if (typeof node === 'string' || typeof node === 'number') {
         return String(node);
+      }
       if (Array.isArray(node)) return node.map(collectText).join(' ');
       if (typeof node === 'object') {
         const vn = node as {
@@ -3699,7 +3740,7 @@ describe('Mithril vnode normalization & key invariants', () => {
       sliceId: 701,
       trackId: 1,
       ts: 9_500_000n,
-      kind: 'STATE_READ_LAYOUT',
+      kind: 'STATE_READ_UI_LAYOUT',
       name: 'State read foo',
       hostId: 1,
       stateId: 42,
@@ -3861,7 +3902,7 @@ describe('Mithril vnode normalization & key invariants', () => {
           onSelectNode: () => {},
           onSearchChange: () => {},
         },
-      } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+      } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
 
       const makeRect = (l: number, t: number, r: number, b: number) =>
         ({
@@ -3997,7 +4038,7 @@ describe('Mithril vnode normalization & key invariants', () => {
           onSelectNode: () => {},
           onSearchChange: () => {},
         },
-      } as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
+      } as unknown as m.Vnode<ComposeFlameChartAttrs, ComposeFlameChart>);
       const makeRect = (l: number, t: number, r: number, b: number) =>
         ({
           left: l,
@@ -4026,5 +4067,87 @@ describe('Mithril vnode normalization & key invariants', () => {
     expect(
       tinyDraw.some((f) => f.fill === NESTED_APPLY_BORDER && f.w < 4),
     ).toBe(true);
+  });
+
+  test('loads shared android.compose stdlib modules without duplicate DDL', async () => {
+    const executedSql: string[] = [];
+    const tryQueries: string[] = [];
+    const mockEngine = {
+      query: async (sql: string) => {
+        executedSql.push(sql);
+        if (sql.includes('AS has_compose')) {
+          return {
+            firstRow: () => ({has_compose: 1}),
+          };
+        }
+        return {
+          iter: () => ({valid: () => false, next: () => {}}),
+          numRows: () => 0,
+        };
+      },
+      tryQuery: async (sql: string) => {
+        tryQueries.push(sql);
+        return {numRows: () => 0};
+      },
+    } as unknown as Engine;
+
+    expect(await detectComposeProfilerData(mockEngine)).toBe(true);
+    expect(executedSql[0]).toContain(
+      "substr(t.name, 1, 20) = 'Compose:StateReads ['",
+    );
+
+    const ok = await materializeComposeProfilerTables(mockEngine);
+    expect(ok).toBe(true);
+    const includePassesQueries = executedSql.filter((s) =>
+      s.includes('INCLUDE PERFETTO MODULE android.compose.passes;'),
+    );
+    expect(includePassesQueries.length).toBe(1);
+    const includeSql = includePassesQueries[0]!;
+    for (const lazyModule of [
+      'android.compose.clock',
+      'android.compose.slot_tree',
+      'android.compose.recompose',
+      'android.compose.apply',
+      'android.compose.ui',
+      'android.compose.state',
+    ]) {
+      expect(includeSql).not.toContain(`INCLUDE PERFETTO MODULE ${lazyModule}`);
+    }
+    expect(
+      executedSql.some((s) =>
+        s.includes('CREATE OR REPLACE PERFETTO TABLE _compose_'),
+      ),
+    ).toBe(false);
+    expect(tryQueries.length).toBe(0);
+
+    await loadAllComposePasses(mockEngine);
+    expect(
+      executedSql.filter((s) =>
+        s.includes('INCLUDE PERFETTO MODULE android.compose.passes;'),
+      ).length,
+    ).toBe(1);
+    const passSql = executedSql.find((s) =>
+      s.includes('FROM android_compose_passes'),
+    );
+    expect(passSql).toBeDefined();
+    expect(passSql).not.toContain('listener_overhead_ns');
+
+    await queryCallstackForSlice(mockEngine, 42);
+    expect(
+      executedSql.filter((s) =>
+        s.includes('INCLUDE PERFETTO MODULE android.compose.state;'),
+      ).length,
+    ).toBe(1);
+    const csSql1 = executedSql[executedSql.length - 1] ?? '';
+    expect(csSql1).toContain('android_compose_callstack_for_slice(42)');
+
+    await queryCallstackForSlice(mockEngine, 43);
+    expect(
+      executedSql.filter((s) =>
+        s.includes('INCLUDE PERFETTO MODULE android.compose.state;'),
+      ).length,
+    ).toBe(1);
+    const csSql2 = executedSql[executedSql.length - 1] ?? '';
+    expect(csSql2).toContain('android_compose_callstack_for_slice(43)');
   });
 });

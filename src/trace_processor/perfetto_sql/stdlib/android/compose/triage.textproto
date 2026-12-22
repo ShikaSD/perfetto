@@ -1,0 +1,327 @@
+# Perfetto TraceSummary v2 specification for Compose UI Profiler agent/CI triage.
+# Usage:
+#   trace_processor summarize --dev --override-stdlib <stdlib> \
+#     --metrics-v2 all <trace> triage.textproto
+
+metric_template_spec {
+  id_prefix: "android_compose_pass"
+  dimensions_specs {
+    name: "process_name"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "pass_kind"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "in_frame"
+    type: STRING
+  }
+  value_column_specs {
+    name: "count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "wall_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "paused_overhead_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "janky_pass_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "cancelled_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "effects_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  query {
+    referenced_modules: "android.compose.passes"
+    sql {
+      sql: "SELECT coalesce(pr.name, 'unknown') AS process_name, p.pass_kind AS pass_kind, iif(p.do_frame_id IS NOT NULL, 'true', 'false') AS in_frame, COUNT() AS count, SUM(p.self_active_dur_ns) AS active_dur_ns, SUM(p.self_active_dur_ns + p.self_paused_duration_ns) AS wall_dur_ns, SUM(p.self_paused_duration_ns) AS paused_overhead_ns, SUM(coalesce(p.is_jank, 0)) AS janky_pass_count, SUM(coalesce(p.cancelled, 0)) AS cancelled_count, SUM(coalesce(p.effects_dur_ns, 0)) AS effects_dur_ns FROM android_compose_passes AS p LEFT JOIN process AS pr USING (upid) GROUP BY 1, 2, 3"
+      column_names: "process_name"
+      column_names: "pass_kind"
+      column_names: "in_frame"
+      column_names: "count"
+      column_names: "active_dur_ns"
+      column_names: "wall_dur_ns"
+      column_names: "paused_overhead_ns"
+      column_names: "janky_pass_count"
+      column_names: "cancelled_count"
+      column_names: "effects_dur_ns"
+    }
+  }
+}
+
+metric_template_spec {
+  id_prefix: "android_compose_frame_summary"
+  dimensions_specs {
+    name: "process_name"
+    type: STRING
+  }
+  value_column_specs {
+    name: "frame_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "janky_frame_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "profiler_induced_jank_frame_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "p50_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "p90_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "p99_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "max_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "total_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "total_paused_overhead_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  query {
+    referenced_modules: "android.compose.passes"
+    sql {
+      sql: "SELECT coalesce(process_name, 'unknown') AS process_name, COUNT() AS frame_count, SUM(coalesce(is_jank, 0)) AS janky_frame_count, SUM(coalesce(is_profiler_induced_jank, 0)) AS profiler_induced_jank_frame_count, PERCENTILE(compose_active_dur_ns, 50) AS p50_active_dur_ns, PERCENTILE(compose_active_dur_ns, 90) AS p90_active_dur_ns, PERCENTILE(compose_active_dur_ns, 99) AS p99_active_dur_ns, MAX(compose_active_dur_ns) AS max_active_dur_ns, SUM(compose_active_dur_ns) AS total_active_dur_ns, SUM(compose_paused_dur_ns) AS total_paused_overhead_ns FROM android_compose_frames GROUP BY 1"
+      column_names: "process_name"
+      column_names: "frame_count"
+      column_names: "janky_frame_count"
+      column_names: "profiler_induced_jank_frame_count"
+      column_names: "p50_active_dur_ns"
+      column_names: "p90_active_dur_ns"
+      column_names: "p99_active_dur_ns"
+      column_names: "max_active_dur_ns"
+      column_names: "total_active_dur_ns"
+      column_names: "total_paused_overhead_ns"
+    }
+  }
+}
+
+metric_template_spec {
+  id_prefix: "android_compose_efficiency"
+  dimensions_specs {
+    name: "process_name"
+    type: STRING
+  }
+  value_column_specs {
+    name: "recomposed_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "skipped_count"
+    unit: COUNT
+    polarity: HIGHER_IS_BETTER
+  }
+  value_column_specs {
+    name: "added_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "invalidated_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "recompose_skip_pct"
+    unit: BOUNDED_PERCENTAGE
+    polarity: HIGHER_IS_BETTER
+  }
+  value_column_specs {
+    name: "executed_node_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "cached_node_count"
+    unit: COUNT
+    polarity: HIGHER_IS_BETTER
+  }
+  value_column_specs {
+    name: "ui_cache_hit_pct"
+    unit: BOUNDED_PERCENTAGE
+    polarity: HIGHER_IS_BETTER
+  }
+  value_column_specs {
+    name: "apply_ops_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "effects_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  query {
+    referenced_modules: "android.compose.passes"
+    sql {
+      sql: "SELECT coalesce(pr.name, 'unknown') AS process_name, SUM(coalesce(p.recomposed_count, 0)) AS recomposed_count, SUM(coalesce(p.skipped_count, 0)) AS skipped_count, SUM(coalesce(p.added_count, 0)) AS added_count, SUM(coalesce(p.invalidated_count, 0)) AS invalidated_count, coalesce(100.0 * SUM(coalesce(p.skipped_count, 0)) / nullif(SUM(coalesce(p.recomposed_count, 0) + coalesce(p.skipped_count, 0) + coalesce(p.added_count, 0) + coalesce(p.invalidated_count, 0)), 0), 0.0) AS recompose_skip_pct, SUM(coalesce(p.executed_node_count, 0)) AS executed_node_count, SUM(coalesce(p.cached_node_count, 0)) AS cached_node_count, coalesce(100.0 * SUM(coalesce(p.cached_node_count, 0)) / nullif(SUM(coalesce(p.executed_node_count, 0) + coalesce(p.cached_node_count, 0)), 0), 0.0) AS ui_cache_hit_pct, SUM(coalesce(p.apply_ops_count, 0)) AS apply_ops_count, SUM(coalesce(p.effects_dur_ns, 0)) AS effects_dur_ns FROM android_compose_passes AS p LEFT JOIN process AS pr USING (upid) GROUP BY 1"
+      column_names: "process_name"
+      column_names: "recomposed_count"
+      column_names: "skipped_count"
+      column_names: "added_count"
+      column_names: "invalidated_count"
+      column_names: "recompose_skip_pct"
+      column_names: "executed_node_count"
+      column_names: "cached_node_count"
+      column_names: "ui_cache_hit_pct"
+      column_names: "apply_ops_count"
+      column_names: "effects_dur_ns"
+    }
+  }
+}
+
+metric_template_spec {
+  id_prefix: "android_compose_apply_op"
+  dimensions_specs {
+    name: "process_name"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "kind"
+    type: STRING
+  }
+  value_column_specs {
+    name: "count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "self_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  query {
+    referenced_modules: "android.compose.apply"
+    sql {
+      sql: "SELECT coalesce(pr.name, 'unknown') AS process_name, a.kind AS kind, COUNT() AS count, SUM(a.self_active_dur_ns) AS self_active_dur_ns FROM android_compose_apply_ops AS a LEFT JOIN process AS pr USING (upid) GROUP BY 1, 2"
+      column_names: "process_name"
+      column_names: "kind"
+      column_names: "count"
+      column_names: "self_active_dur_ns"
+    }
+  }
+}
+
+metric_template_spec {
+  id_prefix: "android_compose_invalidation_summary"
+  dimensions_specs {
+    name: "process_name"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "kind"
+    type: STRING
+  }
+  value_column_specs {
+    name: "event_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "target_pass_count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "target_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  query {
+    referenced_modules: "android.compose.state"
+    sql {
+      sql: "WITH inv_base AS (SELECT coalesce(pr.name, 'unknown') AS process_name, inv.kind AS kind, inv.event_slice_id, inv.target_slice_id, inv.target_active_dur_ns FROM android_compose_invalidations AS inv LEFT JOIN process AS pr USING (upid) WHERE inv.target_kind = 'PASS'), inv_events AS (SELECT process_name, kind, COUNT(DISTINCT event_slice_id) AS event_count FROM inv_base GROUP BY 1, 2), inv_targets AS (SELECT process_name, kind, target_slice_id, MAX(target_active_dur_ns) AS target_active_dur_ns FROM inv_base GROUP BY 1, 2, 3), inv_target_agg AS (SELECT process_name, kind, COUNT() AS target_pass_count, SUM(target_active_dur_ns) AS target_active_dur_ns FROM inv_targets GROUP BY 1, 2) SELECT e.process_name AS process_name, e.kind AS kind, e.event_count AS event_count, t.target_pass_count AS target_pass_count, t.target_active_dur_ns AS target_active_dur_ns FROM inv_events AS e JOIN inv_target_agg AS t USING (process_name, kind)"
+      column_names: "process_name"
+      column_names: "kind"
+      column_names: "event_count"
+      column_names: "target_pass_count"
+      column_names: "target_active_dur_ns"
+    }
+  }
+}
+
+metric_template_spec {
+  id_prefix: "android_compose_ui_phase"
+  dimensions_specs {
+    name: "process_name"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "pass_kind"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "role"
+    type: STRING
+  }
+  dimensions_specs {
+    name: "status"
+    type: STRING
+  }
+  value_column_specs {
+    name: "count"
+    unit: COUNT
+    polarity: LOWER_IS_BETTER
+  }
+  value_column_specs {
+    name: "self_active_dur_ns"
+    unit: TIME_NANOS
+    polarity: LOWER_IS_BETTER
+  }
+  query {
+    referenced_modules: "android.compose.ui"
+    sql {
+      sql: "SELECT coalesce(pr.name, 'unknown') AS process_name, u.pass_kind AS pass_kind, u.role AS role, u.status AS status, COUNT() AS count, SUM(u.self_active_dur_ns) AS self_active_dur_ns FROM android_compose_ui_spans AS u LEFT JOIN process AS pr USING (upid) GROUP BY 1, 2, 3, 4"
+      column_names: "process_name"
+      column_names: "pass_kind"
+      column_names: "role"
+      column_names: "status"
+      column_names: "count"
+      column_names: "self_active_dur_ns"
+    }
+  }
+}

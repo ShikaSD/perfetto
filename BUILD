@@ -4257,6 +4257,22 @@ perfetto_filegroup(
     ],
 )
 
+# GN target: //src/trace_processor/perfetto_sql/stdlib/android/compose:compose
+perfetto_filegroup(
+    name = "src_trace_processor_perfetto_sql_stdlib_android_compose_compose",
+    srcs = [
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/apply.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/clock.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/internal.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/passes.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/recompose.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/slot_tree.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/state.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/triage.sql",
+        "src/trace_processor/perfetto_sql/stdlib/android/compose/ui.sql",
+    ],
+)
+
 # GN target: //src/trace_processor/perfetto_sql/stdlib/android/cpu:cpu
 perfetto_filegroup(
     name = "src_trace_processor_perfetto_sql_stdlib_android_cpu_cpu",
@@ -4413,6 +4429,7 @@ perfetto_filegroup(
     srcs = [
         ":src_trace_processor_perfetto_sql_stdlib_android_auto_auto",
         ":src_trace_processor_perfetto_sql_stdlib_android_battery_battery",
+        ":src_trace_processor_perfetto_sql_stdlib_android_compose_compose",
         ":src_trace_processor_perfetto_sql_stdlib_android_cpu_cpu",
         ":src_trace_processor_perfetto_sql_stdlib_android_cujs_cujs",
         ":src_trace_processor_perfetto_sql_stdlib_android_dumpsys_dumpsys",

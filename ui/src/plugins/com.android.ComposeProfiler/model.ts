@@ -1085,9 +1085,9 @@ export function reconstructSlotTreeAt(
         const list32 = byHash32.get(existing.compositeKeyHash32);
         if (list32) {
           const filtered = list32.filter((n) => n !== existing);
-          if (filtered.length === 0)
+          if (filtered.length === 0) {
             byHash32.delete(existing.compositeKeyHash32);
-          else byHash32.set(existing.compositeKeyHash32, filtered);
+          } else byHash32.set(existing.compositeKeyHash32, filtered);
         }
       }
     }
@@ -3889,9 +3889,9 @@ export function buildUiTree(input: BuildUiTreeInput): ProfilerTreeResult {
   for (const span of sorted) {
     let badge: FlameBadgeKind | undefined;
     if (span.role === 'UI_ROLE_LAYOUT_NODE') {
-      if (span.status === 'UI_NODE_STATUS_INVALIDATED')
+      if (span.status === 'UI_NODE_STATUS_INVALIDATED') {
         badge = labels.rootBadge;
-      else if (span.status === 'UI_NODE_STATUS_CACHED') badge = 'CACHED';
+      } else if (span.status === 'UI_NODE_STATUS_CACHED') badge = 'CACHED';
       else if (span.status === 'UI_NODE_STATUS_NEW_NODE') badge = 'NEW NODE';
     } else if (
       span.role === 'UI_ROLE_GRAPHICS_LAYER' &&

@@ -69,477 +69,14 @@ function shardedTrackMatch(alias: string, baseName: string): string {
   return `(${alias}.name = '${baseName}' OR substr(${alias}.name, 1, ${prefix.length}) = '${prefix}')`;
 }
 
-export const COMPOSE_PROFILER_DDL = `
-CREATE OR REPLACE PERFETTO TABLE _compose_pass AS
-SELECT
-  s.id AS slice_id,
-  s.track_id AS track_id,
-  tt.utid AS utid,
-  coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-  s.ts AS ts,
-  s.dur AS dur,
-  coalesce(s.name, '') AS name,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.pass_id') AS INTEGER) AS pass_id,
-  coalesce(
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.pass_kind') AS TEXT),
-    'COMPOSE_PASS_UNSPECIFIED'
-  ) AS pass_kind,
-  coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.host_id') AS INTEGER), 0) AS host_id,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.parent_host_id') AS INTEGER) AS parent_host_id,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.parent_context_hash') AS INTEGER) AS parent_context_hash,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.recompose_pass_id') AS INTEGER) AS recompose_pass_id,
-  coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.cancelled') AS INTEGER), 0) AS cancelled,
-  coalesce(
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.paused_duration_ns') AS INTEGER),
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.listener_overhead_ns') AS INTEGER),
-    0
-  ) AS paused_duration_ns,
-  coalesce(
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.paused_duration_ns') AS INTEGER),
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.listener_overhead_ns') AS INTEGER),
-    0
-  ) AS listener_overhead_ns,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.real_duration_ns') AS INTEGER) AS real_duration_ns,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.real_start_ns') AS INTEGER) AS real_start_ns,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.active_start_ns') AS INTEGER) AS active_start_ns,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.recomposed_count') AS INTEGER) AS recomposed_count,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.skipped_count') AS INTEGER) AS skipped_count,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.added_count') AS INTEGER) AS added_count,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.invalidated_count') AS INTEGER) AS invalidated_count,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.apply_ops_count') AS INTEGER) AS apply_ops_count,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.effects_dur_ns') AS INTEGER) AS effects_dur_ns,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.executed_node_count') AS INTEGER) AS executed_node_count,
-  CAST(EXTRACT_ARG(s.arg_set_id, 'compose_pass.cached_node_count') AS INTEGER) AS cached_node_count
-FROM slice s
-JOIN (
-  SELECT DISTINCT arg_set_id
-  FROM args
-  WHERE key = 'compose_pass.pass_id'
-) pa USING (arg_set_id)
-LEFT JOIN track st ON st.id = s.track_id
-LEFT JOIN thread_track tt ON tt.id = s.track_id
-LEFT JOIN thread th ON th.utid = tt.utid
-LEFT JOIN process_track pt ON pt.id = s.track_id
-LEFT JOIN process_track ppt ON ppt.id = st.parent_id
-ORDER BY s.ts, s.id;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_group_names AS
-WITH raw_names AS (
-  SELECT
-    coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-    coalesce(
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.group_key') AS INTEGER),
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.group_key') AS INTEGER)
-    ) AS group_key,
-    s.name AS display_name
-  FROM slice s
-  JOIN track t ON t.id = s.track_id
-  LEFT JOIN thread_track tt ON tt.id = t.id
-  LEFT JOIN thread th ON th.utid = tt.utid
-  LEFT JOIN process_track pt ON pt.id = t.id
-  LEFT JOIN process_track ppt ON ppt.id = t.parent_id
-  WHERE (
-      t.name = 'Compose:SlotTree'
-      OR ${shardedTrackMatch('t', 'Compose:RecomposeDetails')}
-    )
-    AND s.name IS NOT NULL
-    AND s.name != ''
-)
-SELECT
-  upid,
-  group_key,
-  MIN(display_name) AS display_name
-FROM raw_names
-WHERE group_key IS NOT NULL AND group_key != 0
-GROUP BY upid, group_key;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_slot_tree AS
-WITH tree_slices AS (
-  SELECT
-    s.id AS slice_id,
-    coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-    s.ts AS ts,
-    coalesce(s.name, '') AS raw_name,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.host_id') AS INTEGER), 0) AS host_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.parent_host_id') AS INTEGER) AS parent_host_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.parent_context_hash') AS INTEGER) AS parent_context_hash,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.composite_key_hash') AS INTEGER), 0) AS composite_key_hash,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.parent_composite_key_hash') AS INTEGER), 0) AS parent_composite_key_hash,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.composite_key_hash_32') AS INTEGER), 0) AS composite_key_hash_32,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.group_key') AS INTEGER), 0) AS group_key,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.scope_id') AS INTEGER), 0) AS scope_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.node_id') AS INTEGER) AS node_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.is_full_snapshot_reset') AS INTEGER), 0) AS is_full_snapshot_reset,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.removed_subtree') AS INTEGER), 0) AS removed_subtree,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.deactivated_subtree') AS INTEGER), 0) AS deactivated_subtree,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.host_disposed') AS INTEGER), 0) AS host_disposed,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_tree_node.replaced_composite_key_hash') AS INTEGER) AS replaced_composite_key_hash
-  FROM slice s
-  JOIN track t ON t.id = s.track_id
-  LEFT JOIN thread_track tt ON tt.id = t.id
-  LEFT JOIN thread th ON th.utid = tt.utid
-  LEFT JOIN process_track pt ON pt.id = t.id
-  LEFT JOIN process_track ppt ON ppt.id = t.parent_id
-  WHERE t.name = 'Compose:SlotTree'
-)
-SELECT
-  ts_row.slice_id,
-  ts_row.upid,
-  ts_row.ts,
-  ts_row.host_id,
-  ts_row.parent_host_id,
-  ts_row.parent_context_hash,
-  ts_row.composite_key_hash,
-  ts_row.parent_composite_key_hash,
-  ts_row.composite_key_hash_32,
-  ts_row.group_key,
-  ts_row.scope_id,
-  ts_row.node_id,
-  iif(ts_row.raw_name != '', ts_row.raw_name, coalesce(gn.display_name, '')) AS display_name,
-  ts_row.is_full_snapshot_reset,
-  ts_row.removed_subtree,
-  ts_row.deactivated_subtree,
-  ts_row.host_disposed,
-  ts_row.replaced_composite_key_hash
-FROM tree_slices ts_row
-LEFT JOIN _compose_group_names gn
-  ON gn.upid = ts_row.upid AND gn.group_key = ts_row.group_key
-ORDER BY ts_row.ts, ts_row.slice_id;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_recompose_span AS
-WITH base AS (
-  SELECT
-    s.id AS slice_id,
-    s.parent_id AS parent_slice_id,
-    coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-    coalesce(t.name, '') AS track_name,
-    s.arg_set_id AS arg_set_id,
-    s.ts AS ts,
-    s.dur AS dur,
-    coalesce(s.name, '') AS raw_name,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.pass_id') AS INTEGER), 0) AS pass_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.host_id') AS INTEGER), 0) AS host_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.composite_key_hash') AS INTEGER), 0) AS composite_key_hash,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.parent_composite_key_hash') AS INTEGER), 0) AS parent_composite_key_hash,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.group_key') AS INTEGER), 0) AS group_key,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.is_groupless') AS INTEGER), 0) AS is_groupless,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.status') AS TEXT), 'GROUP_STATUS_UNSPECIFIED') AS status,
-    coalesce(
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.paused_duration_ns') AS INTEGER),
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.overhead_ns') AS INTEGER),
-      0
-    ) AS paused_duration_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.real_duration_ns') AS INTEGER) AS real_duration_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.real_start_ns') AS INTEGER) AS real_start_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.active_start_ns') AS INTEGER) AS active_start_ns,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.dirty1') AS INTEGER), 0) AS dirty1,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_group.dirty2') AS INTEGER), 0) AS dirty2
-  FROM slice s
-  JOIN track t ON t.id = s.track_id
-  LEFT JOIN thread_track tt ON tt.id = t.id
-  LEFT JOIN thread th ON th.utid = tt.utid
-  LEFT JOIN process_track pt ON pt.id = t.id
-  LEFT JOIN process_track ppt ON ppt.id = t.parent_id
-  WHERE ${shardedTrackMatch('t', 'Compose:RecomposeDetails')}
-),
-state_ids AS (
-  SELECT
-    b.slice_id,
-    GROUP_CONCAT(a.int_value) AS invalidating_state_ids_csv
-  FROM base b
-  JOIN args a ON a.arg_set_id = b.arg_set_id
-  WHERE a.flat_key = 'compose_group.invalidating_state_ids'
-  GROUP BY b.slice_id
-),
-flows_in AS (
-  SELECT
-    f.slice_in AS slice_id,
-    GROUP_CONCAT(f.slice_out) AS flow_in_ids_csv
-  FROM flow f
-  JOIN base b ON b.slice_id = f.slice_in
-  GROUP BY f.slice_in
-)
-SELECT
-  b.slice_id,
-  b.parent_slice_id,
-  b.upid,
-  b.track_name,
-  b.ts,
-  b.dur,
-  iif(b.raw_name != '', b.raw_name, coalesce(gn.display_name, '')) AS name,
-  b.pass_id,
-  b.host_id,
-  b.composite_key_hash,
-  b.parent_composite_key_hash,
-  b.group_key,
-  b.is_groupless,
-  b.status,
-  b.paused_duration_ns,
-  b.paused_duration_ns AS overhead_ns,
-  b.real_duration_ns,
-  b.real_start_ns,
-  b.active_start_ns,
-  b.dirty1,
-  b.dirty2,
-  si.invalidating_state_ids_csv,
-  fi.flow_in_ids_csv
-FROM base b
-LEFT JOIN _compose_group_names gn
-  ON gn.upid = b.upid AND gn.group_key = b.group_key
-LEFT JOIN state_ids si USING (slice_id)
-LEFT JOIN flows_in fi USING (slice_id)
-ORDER BY b.ts, b.slice_id;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_apply_span AS
-WITH base AS (
-  SELECT
-    s.id AS slice_id,
-    s.parent_id AS parent_slice_id,
-    coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-    coalesce(t.name, '') AS track_name,
-    s.ts AS ts,
-    s.dur AS dur,
-    coalesce(s.name, '') AS name,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.pass_id') AS INTEGER), 0) AS pass_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.recompose_pass_id') AS INTEGER) AS recompose_pass_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.host_id') AS INTEGER), 0) AS host_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.kind') AS TEXT), 'APPLY_OP_UNSPECIFIED') AS kind,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.composite_key_hash') AS INTEGER), 0) AS composite_key_hash,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.node_id') AS INTEGER) AS node_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.paused_duration_ns') AS INTEGER), 0) AS paused_duration_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.real_duration_ns') AS INTEGER) AS real_duration_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.real_start_ns') AS INTEGER) AS real_start_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_apply_op.active_start_ns') AS INTEGER) AS active_start_ns
-  FROM slice s
-  JOIN track t ON t.id = s.track_id
-  LEFT JOIN thread_track tt ON tt.id = t.id
-  LEFT JOIN thread th ON th.utid = tt.utid
-  LEFT JOIN process_track pt ON pt.id = t.id
-  LEFT JOIN process_track ppt ON ppt.id = t.parent_id
-  WHERE ${shardedTrackMatch('t', 'Compose:ApplyDetails')}
-),
-launched AS (
-  SELECT
-    f.slice_out AS slice_id,
-    MIN(f.slice_in) AS launched_effect_slice_id
-  FROM flow f
-  JOIN base b ON b.slice_id = f.slice_out
-  GROUP BY f.slice_out
-)
-SELECT
-  b.slice_id,
-  b.parent_slice_id,
-  b.upid,
-  b.track_name,
-  b.ts,
-  b.dur,
-  b.name,
-  b.pass_id,
-  b.recompose_pass_id,
-  b.host_id,
-  b.kind,
-  b.composite_key_hash,
-  b.node_id,
-  b.paused_duration_ns,
-  b.real_duration_ns,
-  b.real_start_ns,
-  b.active_start_ns,
-  l.launched_effect_slice_id
-FROM base b
-LEFT JOIN launched l USING (slice_id)
-ORDER BY b.ts, b.slice_id;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_ui_span AS
-WITH base AS (
-  SELECT
-    s.id AS slice_id,
-    s.parent_id AS parent_slice_id,
-    coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-    coalesce(t.name, '') AS track_name,
-    s.arg_set_id AS arg_set_id,
-    s.ts AS ts,
-    s.dur AS dur,
-    coalesce(s.name, '') AS name,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.pass_id') AS INTEGER), 0) AS pass_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.owner_id') AS INTEGER), 0) AS owner_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.pass_kind') AS TEXT), 'COMPOSE_PASS_UNSPECIFIED') AS pass_kind,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.role') AS TEXT), 'UI_ROLE_UNSPECIFIED') AS role,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.status') AS TEXT), 'UI_NODE_STATUS_UNSPECIFIED') AS status,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.node_id') AS INTEGER), 0) AS node_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.parent_node_id') AS INTEGER) AS parent_node_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.semantics_id') AS INTEGER) AS semantics_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.composite_key_hash_32') AS INTEGER), 0) AS composite_key_hash_32,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.owning_layer_node_id') AS INTEGER) AS owning_layer_node_id,
-    coalesce(
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.paused_duration_ns') AS INTEGER),
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.overhead_ns') AS INTEGER),
-      0
-    ) AS paused_duration_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.real_duration_ns') AS INTEGER) AS real_duration_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.real_start_ns') AS INTEGER) AS real_start_ns,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_ui_node.active_start_ns') AS INTEGER) AS active_start_ns
-  FROM slice s
-  JOIN track t ON t.id = s.track_id
-  LEFT JOIN thread_track tt ON tt.id = t.id
-  LEFT JOIN thread th ON th.utid = tt.utid
-  LEFT JOIN process_track pt ON pt.id = t.id
-  LEFT JOIN process_track ppt ON ppt.id = t.parent_id
-  WHERE ${shardedTrackMatch('t', 'Compose:UiDetails')}
-),
-causes AS (
-  SELECT
-    b.slice_id,
-    GROUP_CONCAT(coalesce(a.string_value, CAST(a.int_value AS TEXT))) AS causes_csv
-  FROM base b
-  JOIN args a ON a.arg_set_id = b.arg_set_id
-  WHERE a.flat_key = 'compose_ui_node.causes'
-  GROUP BY b.slice_id
-),
-state_ids AS (
-  SELECT
-    b.slice_id,
-    GROUP_CONCAT(a.int_value) AS invalidating_state_ids_csv
-  FROM base b
-  JOIN args a ON a.arg_set_id = b.arg_set_id
-  WHERE a.flat_key = 'compose_ui_node.invalidating_state_ids'
-  GROUP BY b.slice_id
-),
-flows_in AS (
-  SELECT
-    f.slice_in AS slice_id,
-    GROUP_CONCAT(f.slice_out) AS flow_in_ids_csv
-  FROM flow f
-  JOIN base b ON b.slice_id = f.slice_in
-  GROUP BY f.slice_in
-)
-SELECT
-  b.slice_id,
-  b.parent_slice_id,
-  b.upid,
-  b.track_name,
-  b.ts,
-  b.dur,
-  b.name,
-  b.pass_id,
-  b.owner_id,
-  b.pass_kind,
-  b.role,
-  b.status,
-  b.node_id,
-  b.parent_node_id,
-  b.semantics_id,
-  b.composite_key_hash_32,
-  b.owning_layer_node_id,
-  b.paused_duration_ns,
-  b.paused_duration_ns AS overhead_ns,
-  b.real_duration_ns,
-  b.real_start_ns,
-  b.active_start_ns,
-  c.causes_csv,
-  si.invalidating_state_ids_csv,
-  fi.flow_in_ids_csv
-FROM base b
-LEFT JOIN causes c USING (slice_id)
-LEFT JOIN state_ids si USING (slice_id)
-LEFT JOIN flows_in fi USING (slice_id)
-ORDER BY b.ts, b.slice_id;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_state_event AS
-WITH state_arg_sets AS (
-  SELECT DISTINCT arg_set_id
-  FROM args
-  WHERE key = 'compose_state_event.kind'
-),
-base AS (
-  SELECT
-    s.id AS slice_id,
-    s.track_id AS track_id,
-    coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-    s.ts AS ts,
-    coalesce(s.name, '') AS name,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.kind') AS TEXT), 'STATE_EVENT_UNSPECIFIED') AS kind,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.pass_id') AS INTEGER) AS pass_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.host_id') AS INTEGER), 0) AS host_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.state_id') AS INTEGER), 0) AS state_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.indirect_state_id') AS INTEGER) AS indirect_state_id,
-    coalesce(CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.state_display_name') AS TEXT), '') AS state_display_name,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.composite_key_hash') AS INTEGER) AS composite_key_hash,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.node_id') AS INTEGER) AS node_id,
-    CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.modifier_or_policy_name') AS TEXT) AS modifier_or_policy_name,
-    coalesce(
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.paused_duration_ns') AS INTEGER),
-      CAST(EXTRACT_ARG(s.arg_set_id, 'compose_state_event.listener_overhead_ns') AS INTEGER),
-      0
-    ) AS paused_duration_ns
-  FROM slice s
-  JOIN state_arg_sets sas USING (arg_set_id)
-  LEFT JOIN track st ON st.id = s.track_id
-  LEFT JOIN thread_track tt ON tt.id = s.track_id
-  LEFT JOIN thread th ON th.utid = tt.utid
-  LEFT JOIN process_track pt ON pt.id = s.track_id
-  LEFT JOIN process_track ppt ON ppt.id = st.parent_id
-),
-flows_out AS (
-  SELECT
-    f.slice_out AS slice_id,
-    GROUP_CONCAT(f.slice_in) AS flow_out_ids_csv
-  FROM flow f
-  JOIN base b ON b.slice_id = f.slice_out
-  GROUP BY f.slice_out
-)
-SELECT
-  b.slice_id,
-  b.track_id,
-  b.upid,
-  b.ts,
-  b.name,
-  b.kind,
-  b.pass_id,
-  b.host_id,
-  b.state_id,
-  b.indirect_state_id,
-  b.state_display_name,
-  b.composite_key_hash,
-  b.node_id,
-  b.modifier_or_policy_name,
-  b.paused_duration_ns,
-  b.paused_duration_ns AS listener_overhead_ns,
-  fo.flow_out_ids_csv
-FROM base b
-LEFT JOIN flows_out fo USING (slice_id)
-ORDER BY b.ts, b.slice_id;
-
-CREATE OR REPLACE PERFETTO TABLE _compose_clock_state AS
-SELECT
-  s.id AS slice_id,
-  coalesce(th.upid, pt.upid, ppt.upid, 0) AS upid,
-  coalesce(t.name, '') AS track_name,
-  s.ts AS ts,
-  s.dur AS dur,
-  coalesce(s.name, '') AS state
-FROM slice s
-JOIN track t ON t.id = s.track_id
-LEFT JOIN thread_track tt ON tt.id = t.id
-LEFT JOIN thread th ON th.utid = tt.utid
-LEFT JOIN process_track pt ON pt.id = t.id
-LEFT JOIN process_track ppt ON ppt.id = t.parent_id
-WHERE ${shardedTrackMatch('t', 'Compose:ProfilerClock')}
-  AND s.name IN ('Running', 'Paused')
-  AND s.dur > 0
-ORDER BY s.ts, s.id;
-`;
-
-export const COMPOSE_PROFILER_INDEXES = [
-  'CREATE PERFETTO INDEX _compose_pass_slice_id_idx ON _compose_pass(slice_id)',
-  'CREATE PERFETTO INDEX _compose_pass_pass_id_idx ON _compose_pass(upid, pass_id)',
-  'CREATE PERFETTO INDEX _compose_slot_tree_upid_ts_idx ON _compose_slot_tree(upid, ts, slice_id)',
-  'CREATE PERFETTO INDEX _compose_recompose_pass_idx ON _compose_recompose_span(upid, pass_id)',
-  'CREATE PERFETTO INDEX _compose_apply_pass_idx ON _compose_apply_span(upid, pass_id)',
-  'CREATE PERFETTO INDEX _compose_apply_recompose_idx ON _compose_apply_span(upid, recompose_pass_id)',
-  'CREATE PERFETTO INDEX _compose_ui_pass_idx ON _compose_ui_span(upid, pass_id)',
-  'CREATE PERFETTO INDEX _compose_state_pass_idx ON _compose_state_event(upid, pass_id)',
-  'CREATE PERFETTO INDEX _compose_state_id_idx ON _compose_state_event(upid, state_id)',
-  'CREATE PERFETTO INDEX _compose_clock_state_upid_ts_idx ON _compose_clock_state(upid, ts, slice_id)',
+export const COMPOSE_STDLIB_MODULES: ReadonlyArray<string> = [
+  'android.compose.clock',
+  'android.compose.passes',
+  'android.compose.slot_tree',
+  'android.compose.recompose',
+  'android.compose.apply',
+  'android.compose.ui',
+  'android.compose.state',
 ];
 
 function parseCsvIntList(csv: string | null): number[] {
@@ -572,7 +109,8 @@ export async function detectComposeProfilerData(
     SELECT
       EXISTS (
         SELECT 1 FROM track t
-        WHERE t.name IN ('Compose:SlotTree', 'Compose:StateReads')
+        WHERE t.name = 'Compose:SlotTree'
+           OR ${shardedTrackMatch('t', 'Compose:StateReads')}
            OR ${shardedTrackMatch('t', 'Compose:RecomposeDetails')}
            OR ${shardedTrackMatch('t', 'Compose:ApplyDetails')}
            OR ${shardedTrackMatch('t', 'Compose:UiDetails')}
@@ -585,6 +123,38 @@ export async function detectComposeProfilerData(
   return row.has_compose !== 0;
 }
 
+const loadedModulesByEngine = new WeakMap<Engine, Set<string>>();
+
+async function ensureComposeModules(
+  engine: Engine,
+  modules: ReadonlyArray<string>,
+): Promise<void> {
+  const loaded = loadedModulesByEngine.get(engine);
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const m of modules) {
+    if (seen.has(m)) continue;
+    seen.add(m);
+    if (!loaded?.has(m)) {
+      missing.push(m);
+    }
+  }
+  if (missing.length === 0) return;
+
+  await engine.query(
+    missing.map((m) => `INCLUDE PERFETTO MODULE ${m};`).join('\n'),
+  );
+
+  let target = loadedModulesByEngine.get(engine);
+  if (!target) {
+    target = new Set<string>();
+    loadedModulesByEngine.set(engine, target);
+  }
+  for (const m of missing) {
+    target.add(m);
+  }
+}
+
 export async function materializeComposeProfilerTables(
   engine: Engine,
 ): Promise<boolean> {
@@ -592,10 +162,7 @@ export async function materializeComposeProfilerTables(
   if (!present) {
     return false;
   }
-  await engine.query(COMPOSE_PROFILER_DDL);
-  for (const idxSql of COMPOSE_PROFILER_INDEXES) {
-    await engine.tryQuery(idxSql);
-  }
+  await ensureComposeModules(engine, ['android.compose.passes']);
   return true;
 }
 
@@ -683,6 +250,7 @@ function pickBestAtraceForPass(
 export async function loadAllComposePasses(
   engine: Engine,
 ): Promise<ComposePassRow[]> {
+  await ensureComposeModules(engine, ['android.compose.passes']);
   const res = await engine.query(`
     SELECT
       slice_id,
@@ -700,7 +268,6 @@ export async function loadAllComposePasses(
       recompose_pass_id,
       cancelled,
       paused_duration_ns,
-      listener_overhead_ns,
       real_duration_ns,
       real_start_ns,
       active_start_ns,
@@ -712,7 +279,7 @@ export async function loadAllComposePasses(
       effects_dur_ns,
       executed_node_count,
       cached_node_count
-    FROM _compose_pass
+    FROM android_compose_passes
     ORDER BY ts, slice_id
   `);
   const rawRows: ComposePassRow[] = [];
@@ -733,7 +300,6 @@ export async function loadAllComposePasses(
     recompose_pass_id: LONG_NULL,
     cancelled: NUM,
     paused_duration_ns: LONG,
-    listener_overhead_ns: LONG,
     real_duration_ns: LONG_NULL,
     real_start_ns: LONG_NULL,
     active_start_ns: LONG_NULL,
@@ -802,7 +368,7 @@ export async function loadAllComposePasses(
     FROM slice s
     JOIN thread_track tt ON tt.id = s.track_id
     LEFT JOIN track t ON t.id = s.track_id
-    LEFT JOIN _compose_pass cp ON cp.slice_id = s.id
+    LEFT JOIN android_compose_passes cp ON cp.slice_id = s.id
     WHERE tt.utid IN (${utidListSql})
       AND s.name IN (${nameListSql})
       AND cp.slice_id IS NULL
@@ -1107,6 +673,7 @@ export async function loadSlotTreeEventsUpTo(
   targetTs: bigint,
   upid: number,
 ): Promise<SlotTreeEvent[]> {
+  await ensureComposeModules(engine, ['android.compose.slot_tree']);
   const res = await engine.query(`
     SELECT
       slice_id,
@@ -1126,7 +693,7 @@ export async function loadSlotTreeEventsUpTo(
       deactivated_subtree,
       host_disposed,
       replaced_composite_key_hash
-    FROM _compose_slot_tree
+    FROM android_compose_slot_tree_events
     WHERE upid = ${upid} AND ts <= ${targetTs.toString()}
     ORDER BY ts, slice_id
   `);
@@ -1179,6 +746,7 @@ export async function loadRecomposeSpansForPass(
   passId: bigint,
   upid: number,
 ): Promise<ComposeRecomposeSpanRow[]> {
+  await ensureComposeModules(engine, ['android.compose.recompose']);
   const res = await engine.query(`
     SELECT
       slice_id,
@@ -1202,7 +770,7 @@ export async function loadRecomposeSpansForPass(
       dirty2,
       invalidating_state_ids_csv,
       flow_in_ids_csv
-    FROM _compose_recompose_span
+    FROM android_compose_recompose_spans
     WHERE upid = ${upid} AND pass_id = ${passId.toString()}
     ORDER BY ts, slice_id
   `);
@@ -1265,6 +833,7 @@ export async function loadApplySpansForPass(
   matchByRecomposePassId: boolean,
   upid: number,
 ): Promise<ComposeApplySpanRow[]> {
+  await ensureComposeModules(engine, ['android.compose.apply']);
   const filterCol = matchByRecomposePassId ? 'recompose_pass_id' : 'pass_id';
   const res = await engine.query(`
     SELECT
@@ -1285,7 +854,7 @@ export async function loadApplySpansForPass(
       real_start_ns,
       active_start_ns,
       launched_effect_slice_id
-    FROM _compose_apply_span
+    FROM android_compose_apply_ops
     WHERE upid = ${upid} AND ${filterCol} = ${passId.toString()}
     ORDER BY ts, slice_id
   `);
@@ -1338,6 +907,7 @@ export async function loadUiSpansForPass(
   passId: bigint,
   upid: number,
 ): Promise<ComposeUiSpanRow[]> {
+  await ensureComposeModules(engine, ['android.compose.ui']);
   const res = await engine.query(`
     SELECT
       slice_id,
@@ -1363,7 +933,7 @@ export async function loadUiSpansForPass(
       causes_csv,
       invalidating_state_ids_csv,
       flow_in_ids_csv
-    FROM _compose_ui_span
+    FROM android_compose_ui_spans
     WHERE upid = ${upid} AND pass_id = ${passId.toString()}
     ORDER BY ts, slice_id
   `);
@@ -1432,6 +1002,8 @@ export async function loadClockStateSpansForRanges(
   const validRanges = ranges.filter((r) => r.endTs > r.startTs);
   if (validRanges.length === 0) return [];
 
+  await ensureComposeModules(engine, ['android.compose.clock']);
+
   const rangeClauses = validRanges
     .map(
       (r) =>
@@ -1446,7 +1018,7 @@ export async function loadClockStateSpansForRanges(
       ts,
       dur,
       state
-    FROM _compose_clock_state
+    FROM android_compose_clock_state
     WHERE upid = ${upid}
       AND (${rangeClauses})
     ORDER BY ts, slice_id
@@ -1479,6 +1051,11 @@ export async function loadStateEventsForPass(
   engine: Engine,
   pass: ComposePassRow,
 ): Promise<ComposeStateEventRow[]> {
+  await ensureComposeModules(engine, [
+    'android.compose.state',
+    'android.compose.recompose',
+    'android.compose.ui',
+  ]);
   const passIdStr = pass.passId.toString();
   const upid = pass.upid;
   const passEnd = pass.dur >= 0n ? pass.ts + pass.dur : pass.ts;
@@ -1489,16 +1066,16 @@ export async function loadStateEventsForPass(
       SELECT ${pass.sliceId} AS slice_id
       UNION
       SELECT slice_id
-      FROM _compose_recompose_span
+      FROM android_compose_recompose_spans
       WHERE upid = ${upid} AND pass_id = ${passIdStr}
       UNION
       SELECT slice_id
-      FROM _compose_ui_span
+      FROM android_compose_ui_spans
       WHERE upid = ${upid} AND pass_id = ${passIdStr}
     ),
     referenced_state_ids AS (
       SELECT DISTINCT CAST(a.int_value AS INTEGER) AS state_id
-      FROM _compose_recompose_span r
+      FROM android_compose_recompose_spans r
       JOIN slice s ON s.id = r.slice_id
       JOIN args a ON a.arg_set_id = s.arg_set_id
       WHERE r.upid = ${upid}
@@ -1508,7 +1085,7 @@ export async function loadStateEventsForPass(
         AND a.int_value != 0
       UNION
       SELECT DISTINCT CAST(a.int_value AS INTEGER) AS state_id
-      FROM _compose_ui_span u
+      FROM android_compose_ui_spans u
       JOIN slice s ON s.id = u.slice_id
       JOIN args a ON a.arg_set_id = s.arg_set_id
       WHERE u.upid = ${upid}
@@ -1519,14 +1096,14 @@ export async function loadStateEventsForPass(
     ),
     in_pass_reads AS (
       SELECT se.slice_id
-      FROM _compose_state_event se
+      FROM android_compose_state_events se
       WHERE se.upid = ${upid}
         AND se.pass_id = ${passIdStr}
         AND se.kind LIKE 'STATE_READ_%'
     ),
     flow_writes AS (
       SELECT DISTINCT se.slice_id
-      FROM _compose_state_event se
+      FROM android_compose_state_events se
       JOIN flow f ON f.slice_out = se.slice_id
       JOIN pass_detail_slices pds ON pds.slice_id = f.slice_in
       WHERE se.upid = ${upid}
@@ -1537,7 +1114,7 @@ export async function loadStateEventsForPass(
       UNION
       SELECT se.state_id
       FROM flow_writes fw
-      JOIN _compose_state_event se USING (slice_id)
+      JOIN android_compose_state_events se USING (slice_id)
       WHERE se.state_id != 0
     ),
     prior_reads_for_inv AS (
@@ -1549,7 +1126,7 @@ export async function loadStateEventsForPass(
             PARTITION BY se.state_id, coalesce(se.indirect_state_id, 0)
             ORDER BY se.ts DESC, se.slice_id DESC
           ) AS rn
-        FROM _compose_state_event se
+        FROM android_compose_state_events se
         JOIN all_target_state_ids tsi
           ON tsi.state_id = se.state_id OR tsi.state_id = se.indirect_state_id
         WHERE se.upid = ${upid}
@@ -1567,7 +1144,7 @@ export async function loadStateEventsForPass(
             PARTITION BY se.state_id
             ORDER BY se.ts DESC, se.slice_id DESC
           ) AS rn
-        FROM _compose_state_event se
+        FROM android_compose_state_events se
         JOIN referenced_state_ids rsi ON rsi.state_id = se.state_id
         WHERE se.upid = ${upid}
           AND se.ts <= ${passEndStr}
@@ -1600,7 +1177,7 @@ export async function loadStateEventsForPass(
       se.modifier_or_policy_name,
       se.paused_duration_ns,
       se.flow_out_ids_csv
-    FROM _compose_state_event se
+    FROM android_compose_state_events se
     JOIN selected_ids sel USING (slice_id)
     ORDER BY se.ts, se.slice_id
   `);
@@ -1649,38 +1226,14 @@ export async function queryCallstackForSlice(
   engine: Engine,
   sliceId: number,
 ): Promise<CallstackFrame[]> {
+  await ensureComposeModules(engine, ['android.compose.state']);
   const res = await engine.query(`
-    INCLUDE PERFETTO MODULE callstacks.stack_profile;
-    INCLUDE PERFETTO MODULE graphs.scan;
-
-    WITH callstack AS MATERIALIZED (
-      SELECT
-        id,
-        parent_id,
-        name,
-        source_file,
-        line_number
-      FROM _callstacks_for_stack_profile_samples!((
-        SELECT callsite_id
-        FROM __intrinsic_track_event_callstacks
-        WHERE slice_id = ${sliceId}
-          AND callsite_id IS NOT NULL
-      ))
-      ORDER BY id
-    )
-    SELECT name, source_file AS sourceFile, line_number AS lineNumber
-    FROM _graph_scan!(
-      (
-        SELECT parent_id AS source_node_id, id AS dest_node_id
-        FROM callstack
-        WHERE parent_id IS NOT NULL
-      ),
-      (SELECT id, 0 AS depth FROM callstack WHERE parent_id IS NULL),
-      (depth),
-      (SELECT t.id, t.depth + 1 AS depth FROM $table t)
-    ) s
-    JOIN callstack c USING (id)
-    ORDER BY s.depth DESC
+    SELECT
+      name,
+      source_file AS sourceFile,
+      line_number AS lineNumber
+    FROM android_compose_callstack_for_slice(${sliceId})
+    ORDER BY depth DESC
   `);
   const frames: CallstackFrame[] = [];
   const it = res.iter({
@@ -1821,7 +1374,7 @@ export async function findPassForSelectedSlice(
 
   const all = cachedPasses ?? (await loadAllComposePasses(engine));
 
-  // Case D1: Direct _compose_pass slice match
+  // Case D1: Direct android_compose_passes slice match
   const directPass = all.find((p) => p.sliceId === sliceId);
   if (directPass) {
     return {
@@ -1833,7 +1386,8 @@ export async function findPassForSelectedSlice(
     };
   }
 
-  // Case B: State write / direct invalidation / state read event in _compose_state_event
+  // Case B: State write / direct invalidation / state read event in android_compose_state_events
+  await ensureComposeModules(engine, ['android.compose.state']);
   const stateRes = await engine.query(`
     SELECT
       se.slice_id,
@@ -1842,7 +1396,7 @@ export async function findPassForSelectedSlice(
       se.pass_id,
       se.state_id,
       se.flow_out_ids_csv
-    FROM _compose_state_event se
+    FROM android_compose_state_events se
     WHERE se.slice_id = ${sliceId}
     LIMIT 1
   `);
@@ -1866,15 +1420,21 @@ export async function findPassForSelectedSlice(
     > => {
       const flowTargets = parseCsvIntList(row.flow_out_ids_csv);
       if (flowTargets.length === 0) return undefined;
+      await ensureComposeModules(engine, [
+        'android.compose.passes',
+        'android.compose.recompose',
+        'android.compose.ui',
+        'android.compose.apply',
+      ]);
       const targetCsv = flowTargets.join(',');
       const passHit = await engine.query(`
-        SELECT upid, pass_id FROM _compose_pass WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
+        SELECT upid, pass_id FROM android_compose_passes WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
         UNION ALL
-        SELECT upid, pass_id FROM _compose_recompose_span WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
+        SELECT upid, pass_id FROM android_compose_recompose_spans WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
         UNION ALL
-        SELECT upid, pass_id FROM _compose_ui_span WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
+        SELECT upid, pass_id FROM android_compose_ui_spans WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
         UNION ALL
-        SELECT upid, pass_id FROM _compose_apply_span WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
+        SELECT upid, pass_id FROM android_compose_apply_ops WHERE upid = ${row.upid} AND slice_id IN (${targetCsv})
         LIMIT 1
       `);
       if (passHit.numRows() > 0) {
@@ -1929,12 +1489,17 @@ export async function findPassForSelectedSlice(
   }
 
   // Case D2: Auxiliary span click (RecomposeDetails / ApplyDetails / UiDetails)
+  await ensureComposeModules(engine, [
+    'android.compose.recompose',
+    'android.compose.apply',
+    'android.compose.ui',
+  ]);
   const auxHit = await engine.query(`
-    SELECT upid, pass_id, slice_id FROM _compose_recompose_span WHERE slice_id = ${sliceId}
+    SELECT upid, pass_id, slice_id FROM android_compose_recompose_spans WHERE slice_id = ${sliceId}
     UNION ALL
-    SELECT upid, pass_id, slice_id FROM _compose_apply_span WHERE slice_id = ${sliceId}
+    SELECT upid, pass_id, slice_id FROM android_compose_apply_ops WHERE slice_id = ${sliceId}
     UNION ALL
-    SELECT upid, pass_id, slice_id FROM _compose_ui_span WHERE slice_id = ${sliceId}
+    SELECT upid, pass_id, slice_id FROM android_compose_ui_spans WHERE slice_id = ${sliceId}
     LIMIT 1
   `);
   if (auxHit.numRows() > 0) {
@@ -2293,6 +1858,7 @@ export async function findUserVisibleComposableSlice(
   nodeTs: bigint,
   nodeDurNs: bigint,
 ): Promise<{sliceId: number; ts: bigint} | undefined> {
+  await ensureComposeModules(engine, ['android.compose.passes']);
   const shortLabel = formatFlameBarLabel(nodeLabel);
   const cleanLabel = cleanUiSliceLabel(nodeLabel);
   const winStart = (nodeTs - 100_000n).toString();
@@ -2317,7 +1883,7 @@ export async function findUserVisibleComposableSlice(
     FROM slice s
     LEFT JOIN track t ON t.id = s.track_id
     LEFT JOIN thread_track tt ON tt.id = s.track_id
-    LEFT JOIN _compose_pass cp ON cp.slice_id = s.id
+    LEFT JOIN android_compose_passes cp ON cp.slice_id = s.id
     WHERE ${trackPred}
       AND s.ts <= ${winEnd}
       AND (s.ts + CASE WHEN s.dur > 0 THEN s.dur ELSE 0 END) >= ${winStart}
